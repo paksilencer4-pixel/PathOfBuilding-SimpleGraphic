@@ -4,6 +4,8 @@ on:
   pull_request:
   release:
       types: [published]
+permissions:
+  contents: write
 jobs:
   build_dll:
     strategy:
@@ -110,7 +112,7 @@ jobs:
           gh release upload ${{ github.event.release.tag_name }} SimpleGraphicDLLs-${{ matrix.triplet }}.tar
 
       - name: Notify PathOfBuilding repo
-        if: ${{ github.event_name == 'release' }}
+        if: ${{ github.event_name == 'release' && github.repository_owner == 'PathOfBuildingCommunity' }}
         uses: peter-evans/repository-dispatch@v4
         with:
           token: ${{ secrets.WIRES77_PAT }}
@@ -119,7 +121,7 @@ jobs:
           client-payload: '{"tag": "${{ github.event.release.tag_name }}", "release_link": "${{ github.event.release.html_url }}"}'
 
       - name: Notify PathOfBuilding-PoE2 repo
-        if: ${{ github.event_name == 'release' }}
+        if: ${{ github.event_name == 'release' && github.repository_owner == 'PathOfBuildingCommunity' }}
         uses: peter-evans/repository-dispatch@v4
         with:
           token: ${{ secrets.WIRES77_PAT }}
