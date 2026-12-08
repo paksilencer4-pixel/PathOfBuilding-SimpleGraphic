@@ -175,8 +175,8 @@ void r_font_c::LoadExtGlyphs(const char* extName)
 		}
 		else if (eh && sscanf(sub.c_str(), "UGLYPH %x %u %u %u %d %d %d %d;", &cp, &x, &y, &w, &sl, &sr, &top, &bottom) == 8) {
 			f_glyph_s glyph;
-			float texW = (float)(std::max)(1, eh->tex->fileWidth);
-			float texH = (float)(std::max)(1, eh->tex->fileHeight);
+			float texW = (float)(std::max)(1, (int)eh->tex->fileWidth);
+			float texH = (float)(std::max)(1, (int)eh->tex->fileHeight);
 			glyph.tcLeft = (float)x / texW;
 			glyph.tcRight = (float)(x + w) / texW;
 			glyph.tcTop = (float)y / texH;
