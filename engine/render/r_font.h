@@ -9,6 +9,7 @@
 // =======
 
 #include <string_view>
+#include <vector>
 
 // Font
 class r_font_c {
@@ -38,6 +39,18 @@ private:
 		int heightIdx;
 	};
 	FontHeightEntry FindFontHeight(int height);
+
+	// Extra glyphs (Thai) loaded from Fonts/Thai.tgf; see LoadExtGlyphs in r_font.cpp
+	struct ExtGlyph {
+		struct f_extHeight_s* eh;
+		struct f_glyph_s const* glyph;
+		int dx;
+		int dy;
+	};
+	void	LoadExtGlyphs(const char* extName);
+	struct f_extHeight_s* FindExtHeight(int fontHeight);
+	bool	ResolveExt(struct f_extHeight_s* eh, std::u32string_view str, size_t idx, ExtGlyph& out);
+	std::vector<struct f_extHeight_s*> extHeights;
 
 	class r_renderer_c* renderer = nullptr;
 	int		numFontHeight = 0;

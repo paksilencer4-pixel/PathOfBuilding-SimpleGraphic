@@ -11,6 +11,10 @@
 #include <fstream>
 #include <string>
 #include <cmath>
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <unordered_map>
 
 // =======
 // Classes
@@ -25,7 +29,31 @@ struct f_glyph_s {
 	int		width = 0;
 	int		spLeft = 0;
 	int		spRight = 0;
+	int		top = 0;		// extra glyphs only: rows covered, relative to the top of the line
+	int		bottom = 0;
 };
+
+// Extra glyph set for one height (Thai), loaded from Fonts/Thai.tgf
+struct f_extHeight_s {
+	r_tex_c* tex = nullptr;
+	int		height = 0;
+	int		dyPlain = 0;	// tone mark shift after a bare consonant
+	int		dyUpper = 0;	// tone mark shift after an upper vowel, or before SARA AM
+	int		leftDx = 0;		// upper mark shift over tall consonants
+	std::unordered_map<char32_t, f_glyph_s> glyphs;
+};
+
+namespace {
+	bool IsThaiUpperMark(char32_t cp) {
+		return cp == 0x0E31 || (cp >= 0x0E34 && cp <= 0x0E37) || cp == 0x0E47 || cp == 0x0E4D;
+	}
+	bool IsThaiTone(char32_t cp) {
+		return cp >= 0x0E48 && cp <= 0x0E4C;
+	}
+	bool IsThaiTallConsonant(char32_t cp) {
+		return cp == 0x0E1B || cp == 0x0E1D || cp == 0x0E1F || cp == 0x0E2C;
+	}
+}
 
 // Font height info
 struct f_fontHeight_s {
@@ -96,6 +124,12 @@ r_font_c::r_font_c(r_renderer_c* renderer, const char* fontName)
 		}
 	}
 
+	// Extra (Thai) glyphs shared by all fonts; bold fonts use the bold set when present
+	LoadExtGlyphs(std::string(fontName).find("Bold") != std::string::npos ? "Thai Bold" : "Thai");
+	if (extHeights.empty() && std::string(fontName).find("Bold") != std::string::npos) {
+		LoadExtGlyphs("Thai");
+	}
+
 	// Generate mapping of text height to font height
 	fontHeightMap = new int[maxHeight + 1];
 	memset(fontHeightMap, 0, sizeof(int) * (maxHeight + 1));
@@ -114,8 +148,102 @@ r_font_c::r_font_c(r_renderer_c* renderer, const char* fontName)
 	}
 }
 
+void r_font_c::LoadExtGlyphs(const char* extName)
+{
+	std::string fileNameBase = fmt::format(CFG_DATAPATH "Fonts/{}", extName);
+	std::ifstream tgf(fileNameBase + ".tgf");
+	if (!tgf) {
+		return;
+	}
+	f_extHeight_s* eh = nullptr;
+	std::string sub;
+	while (std::getline(tgf, sub)) {
+		int h, a, b, c;
+		unsigned int cp, x, y, w;
+		int sl, sr, top, bottom;
+		if (sscanf(sub.c_str(), "HEIGHT %d;", &h) == 1) {
+			eh = new f_extHeight_s;
+			extHeights.push_back(eh);
+			std::string tgaName = fmt::format("{}.{}.tga", fileNameBase, h);
+			eh->tex = new r_tex_c(renderer->texMan, tgaName.c_str(), TF_NOMIPMAP);
+			eh->height = h;
+		}
+		else if (eh && sscanf(sub.c_str(), "THAI %d %d %d;", &a, &b, &c) == 3) {
+			eh->dyPlain = a;
+			eh->dyUpper = b;
+			eh->leftDx = c;
+		}
+		else if (eh && sscanf(sub.c_str(), "UGLYPH %x %u %u %u %d %d %d %d;", &cp, &x, &y, &w, &sl, &sr, &top, &bottom) == 8) {
+			f_glyph_s glyph;
+			float texW = (float)(std::max)(1, eh->tex->fileWidth);
+			float texH = (float)(std::max)(1, eh->tex->fileHeight);
+			glyph.tcLeft = (float)x / texW;
+			glyph.tcRight = (float)(x + w) / texW;
+			glyph.tcTop = (float)y / texH;
+			glyph.tcBottom = (float)(y + (bottom - top)) / texH;
+			glyph.width = (int)w;
+			glyph.spLeft = sl;
+			glyph.spRight = sr;
+			glyph.top = top;
+			glyph.bottom = bottom;
+			eh->glyphs[(char32_t)cp] = glyph;
+		}
+	}
+}
+
+f_extHeight_s* r_font_c::FindExtHeight(int fontHeight)
+{
+	f_extHeight_s* best = nullptr;
+	for (auto eh : extHeights) {
+		if (!best || std::abs(eh->height - fontHeight) < std::abs(best->height - fontHeight)) {
+			best = eh;
+		}
+	}
+	return best;
+}
+
+bool r_font_c::ResolveExt(f_extHeight_s* eh, std::u32string_view str, size_t idx, ExtGlyph& out)
+{
+	if (!eh) {
+		return false;
+	}
+	char32_t cp = str[idx];
+	auto I = eh->glyphs.find(cp);
+	if (I == eh->glyphs.end()) {
+		return false;
+	}
+	out.eh = eh;
+	out.glyph = &I->second;
+	out.dx = 0;
+	out.dy = 0;
+	// Without a shaping engine, place Thai marks with a few simple rules
+	char32_t prev = idx > 0 ? str[idx - 1] : 0;
+	char32_t next = idx + 1 < str.size() ? str[idx + 1] : 0;
+	char32_t base = prev;
+	if (IsThaiTone(cp)) {
+		if (IsThaiUpperMark(prev)) {
+			base = idx > 1 ? str[idx - 2] : 0;
+			out.dy = eh->dyUpper;
+		}
+		else if (next == 0x0E33) {
+			out.dy = eh->dyUpper;
+		}
+		else {
+			out.dy = eh->dyPlain;
+		}
+	}
+	if ((IsThaiTone(cp) || IsThaiUpperMark(cp)) && IsThaiTallConsonant(base)) {
+		out.dx = eh->leftDx;
+	}
+	return true;
+}
+
 r_font_c::~r_font_c()
 {
+	for (auto eh : extHeights) {
+		delete eh->tex;
+		delete eh;
+	}
 	// Delete textures
 	for (int i = 0; i < numFontHeight; i++) {
 		delete fontHeights[i]->tex;
@@ -150,12 +278,22 @@ int r_font_c::StringWidthInternal(f_fontHeight_s* fh, std::u32string_view str, i
 		return glyph.width + glyph.spLeft + glyph.spRight;
 	};
 
+	f_extHeight_s* ext = FindExtHeight(fh->height);
 	float width = 0.0f;
 	for (size_t idx = 0; idx < str.size();) {
 		auto ch = str[idx];
 		int escLen = IsColorEscape(str.substr(idx));
+		ExtGlyph eg{};
 		if (escLen) {
 			idx += escLen;
+		}
+		else if (ch >= (unsigned)fh->numGlyph && ResolveExt(ext, str, idx, eg)) {
+			float adv = (eg.glyph->width + eg.glyph->spLeft + eg.glyph->spRight) * ((float)height / eg.eh->height);
+			if (adv != 0.0f) {
+				width += adv;
+				width = std::ceil(width);
+			}
+			++idx;
 		}
 		else if (ch >= (unsigned)fh->numGlyph) {
 			auto tofu = BuildTofuString(ch);
@@ -212,14 +350,27 @@ size_t r_font_c::StringCursorInternal(f_fontHeight_s* fh, std::u32string_view st
 		return glyph.width + glyph.spLeft + glyph.spRight;
 	};
 
+	f_extHeight_s* ext = FindExtHeight(fh->height);
 	float x = 0.0f;
 	auto I = str.begin();
 	auto lineEnd = std::find(I, str.end(), U'\n');
 	while (I != lineEnd) {
 		auto tail = str.substr(std::distance(str.begin(), I));
 		int escLen = IsColorEscape(tail);
+		ExtGlyph eg{};
 		if (escLen) {
 			I += escLen;
+		}
+		else if (*I >= (unsigned)fh->numGlyph && ResolveExt(ext, str, (size_t)std::distance(str.begin(), I), eg)) {
+			float adv = (eg.glyph->width + eg.glyph->spLeft + eg.glyph->spRight) * ((float)height / eg.eh->height);
+			if (adv != 0.0f) {
+				x += adv;
+				x = std::ceil(x);
+				if (curX <= x) {
+					break;
+				}
+			}
+			++I;
 		}
 		else if (*I >= (unsigned)fh->numGlyph) {
 			auto tofu = BuildTofuString(*I);
@@ -394,10 +545,45 @@ void r_font_c::DrawTextLine(scp_t pos, int align, int height, col4_t col, std::u
 		x = std::ceil(x);
 	};
 
+	auto drawExt = [this, &curTex, &x, y, height](ExtGlyph const& eg) {
+		auto& glyph = *eg.glyph;
+		float s = (float)height / eg.eh->height;
+		float adv = (glyph.width + glyph.spLeft + glyph.spRight) * s;
+		if (glyph.width) {
+			if (curTex != eg.eh->tex) {
+				curTex = eg.eh->tex;
+				renderer->curLayer->Bind(eg.eh->tex);
+			}
+			float gx = x + (glyph.spLeft + eg.dx) * s;
+			float w = glyph.width * s;
+			float top = y + (glyph.top + eg.dy) * s;
+			float bottom = y + (glyph.bottom + eg.dy) * s;
+			if (gx + w >= 0 && gx < renderer->VirtualScreenWidth()) {
+				renderer->curLayer->Quad(
+					glyph.tcLeft, glyph.tcTop, gx, top,
+					glyph.tcRight, glyph.tcTop, gx + w, top,
+					glyph.tcRight, glyph.tcBottom, gx + w, bottom,
+					glyph.tcLeft, glyph.tcBottom, gx, bottom
+				);
+			}
+		}
+		if (adv != 0.0f) {
+			x += adv;
+			x = std::ceil(x);
+		}
+	};
+	f_extHeight_s* ext = FindExtHeight(fh->height);
+
 	// Render the string
 	for (auto tail = str; !tail.empty();) {
-		// Draw unprintable characters as tofu placeholders
+		// Draw extra (Thai) glyphs, or unprintable characters as tofu placeholders
 		auto ch = tail[0];
+		ExtGlyph eg{};
+		if (ch >= (unsigned)fh->numGlyph && ResolveExt(ext, str, str.size() - tail.size(), eg)) {
+			drawExt(eg);
+			tail = tail.substr(1);
+			continue;
+		}
 		if (ch >= (unsigned)fh->numGlyph) {
 			auto tofu = BuildTofuString(ch);
 			for (auto ch : tofu) {
